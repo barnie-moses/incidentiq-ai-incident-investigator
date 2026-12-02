@@ -1,0 +1,804 @@
+{
+  "schema_version": "1.0",
+  "content_version": "2026-11-12.1",
+  "reviewed_on": "2026-11-12",
+  "kind": "reviewed_documentation",
+  "title": "IncidentIQ architecture and technical decisions",
+  "summary": "Parse log evidence, retrieve relevant events, generate an investigation, and verify its support before eligible reuse.",
+  "limitations": [
+    "Implemented means present in source, not production-certified or benchmarked.",
+    "Rationale describes tradeoffs; alternatives are possibilities, not measured comparisons.",
+    "This document is version-controlled content, not live deployment status.",
+    "Dependency installation, retrieval accuracy, and full integration behavior are not certified by this endpoint."
+  ],
+  "dataset": {
+    "name": "Loghub",
+    "maintainer": "LogPAI",
+    "url": "https://github.com/logpai/loghub",
+    "citation_url": "https://github.com/logpai/loghub#-citation",
+    "acknowledgement": "Source logs are provided by Loghub contributors and original data providers. IncidentIQ supplies ingestion and investigation code. Follow upstream citation and usage instructions.",
+    "references": [
+      {
+        "label": "download_loghub_datasets.py",
+        "path": "scripts/download_loghub_datasets.py"
+      }
+    ]
+  },
+  "sections": [
+    {
+      "id": "data-processing",
+      "title": "Data processing",
+      "decisions": [
+        {
+          "id": "parsing",
+          "title": "Dataset-aware parsing",
+          "decision": "Parse the 16 selected Loghub sample formats into a shared event schema.",
+          "reason": "Common fields let retrieval operate across heterogeneous logs.",
+          "pros": [
+            "Traceable source files and line numbers"
+          ],
+          "cons": [
+            "Format-specific maintenance",
+            "Parsed does not imply every field is correct"
+          ],
+          "alternatives": [
+            "Import upstream structured CSVs"
+          ],
+          "status": "implemented",
+          "references": [
+            {
+              "label": "all_loghub.py",
+              "path": "backend/app/ingestion/parsers/all_loghub.py"
+            },
+            {
+              "label": "log_event.py",
+              "path": "backend/app/schemas/log_event.py"
+            }
+          ]
+        },
+        {
+          "id": "raw-preservation",
+          "title": "Preserve raw evidence",
+          "decision": "Retain raw text and mark failed parsing as raw_only.",
+          "reason": "Failed parsing should not discard potential evidence.",
+          "pros": [
+            "Original text remains inspectable"
+          ],
+          "cons": [
+            "Missing normalized fields limit queries",
+            "Only selected timestamp formats are converted; supported text timestamps are assigned UTC"
+          ],
+          "alternatives": [],
+          "status": "implemented",
+          "references": [
+            {
+              "label": "normalizer.py",
+              "path": "backend/app/ingestion/normalizer.py"
+            }
+          ]
+        },
+        {
+          "id": "batch-ingestion",
+          "title": "Idempotent batch inserts",
+          "decision": "Insert batches of 500 under a dataset writer lock; skip duplicate source lines.",
+          "reason": "Repeated ingestion should avoid duplicate records.",
+          "pros": [
+            "Unique dataset/source/line constraint"
+          ],
+          "cons": [
+            "Changed text at an existing location is not updated",
+            "Whole-dataset ingestion is not atomic"
+          ],
+          "alternatives": [],
+          "status": "implemented",
+          "references": [
+            {
+              "label": "bulk_ingest.py",
+              "path": "backend/app/ingestion/bulk_ingest.py"
+            },
+            {
+              "label": "models.py",
+              "path": "backend/app/db/models.py"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "storage",
+      "title": "Storage and embeddings",
+      "decisions": [
+        {
+          "id": "postgres",
+          "title": "PostgreSQL with pgvector",
+          "decision": "Store logs, embeddings, reports, and question embeddings in four relational tables.",
+          "reason": "SQL filters and vector similarity can share a database.",
+          "pros": [
+            "Durable history",
+            "Fewer independent storage systems"
+          ],
+          "cons": [
+            "Database tuning and operations",
+            "create_all is not schema migration"
+          ],
+          "alternatives": [
+            "Separate vector database"
+          ],
+          "status": "implemented",
+          "references": [
+            {
+              "label": "models.py",
+              "path": "backend/app/db/models.py"
+            },
+            {
+              "label": "init_db.py",
+              "path": "backend/app/db/init_db.py"
+            }
+          ]
+        },
+        {
+          "id": "embeddings",
+          "title": "Local BGE embeddings",
+          "decision": "Use BAAI/bge-small-en-v1.5 and 384-dimensional vector columns.",
+          "reason": "Compact local vectors support log search and cache candidates.",
+          "pros": [
+            "No hosted embedding API required"
+          ],
+          "cons": [
+            "Model download and inference cost",
+            "Default generation requests only 2,000 new embeddings across datasets",
+            "Random sampling limits reproducibility"
+          ],
+          "alternatives": [
+            "Larger local model",
+            "Hosted embedding service"
+          ],
+          "status": "implemented",
+          "references": [
+            {
+              "label": "generate.py",
+              "path": "backend/app/embeddings/generate.py"
+            },
+            {
+              "label": "models.py",
+              "path": "backend/app/db/models.py"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "retrieval",
+      "title": "Evidence retrieval",
+      "decisions": [
+        {
+          "id": "hybrid",
+          "title": "Dense plus BM25",
+          "decision": "Search semantic and lexical rankings over logs with the selected model's embeddings.",
+          "reason": "Incident questions mix descriptions with exact technical terms.",
+          "pros": [
+            "Two complementary candidate rankings"
+          ],
+          "cons": [
+            "Unembedded logs cannot be primary search hits",
+            "BM25 is rebuilt in memory per call"
+          ],
+          "alternatives": [
+            "Dense only",
+            "BM25 only"
+          ],
+          "status": "implemented",
+          "references": [
+            {
+              "label": "dense_search.py",
+              "path": "backend/app/retrieval/dense_search.py"
+            },
+            {
+              "label": "bm25_search.py",
+              "path": "backend/app/retrieval/bm25_search.py"
+            }
+          ]
+        },
+        {
+          "id": "ranking",
+          "title": "RRF and heuristic reranking",
+          "decision": "Fuse ranked positions, then boost query terms, failure terms, and severity.",
+          "reason": "Ranks avoid directly combining incompatible raw scores.",
+          "pros": [
+            "Inspectable rules",
+            "No reranking model required"
+          ],
+          "cons": [
+            "Heuristics may bias evidence",
+            "Improvement requires evaluation"
+          ],
+          "alternatives": [
+            "Cross-encoder reranking"
+          ],
+          "status": "implemented",
+          "references": [
+            {
+              "label": "rrf.py",
+              "path": "backend/app/retrieval/rrf.py"
+            },
+            {
+              "label": "reranker.py",
+              "path": "backend/app/retrieval/reranker.py"
+            }
+          ]
+        },
+        {
+          "id": "context",
+          "title": "Relevance grading and nearby context",
+          "decision": "Grade the top five candidates and retrieve nearby source lines around relevant hits.",
+          "reason": "Context helps interpret isolated events.",
+          "pros": [
+            "Relevant, uncertain, and rejected evidence remain distinct"
+          ],
+          "cons": [
+            "Model grading can reject useful evidence",
+            "Adjacent events do not prove causality"
+          ],
+          "alternatives": [],
+          "status": "implemented",
+          "references": [
+            {
+              "label": "graded_search.py",
+              "path": "backend/app/retrieval/graded_search.py"
+            },
+            {
+              "label": "incident_retrieval.py",
+              "path": "backend/app/retrieval/incident_retrieval.py"
+            },
+            {
+              "label": "context_retrieval.py",
+              "path": "backend/app/retrieval/context_retrieval.py"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "reasoning",
+      "title": "Investigation and grounding",
+      "decisions": [
+        {
+          "id": "langgraph",
+          "title": "Explicit graph orchestration",
+          "decision": "Route retrieval through investigation, verification, up to two revisions, or rejection.",
+          "reason": "State transitions expose correction and failure paths.",
+          "pros": [
+            "Testable stages",
+            "Explicit insufficient-evidence outcome"
+          ],
+          "cons": [
+            "Multiple integration points and model calls"
+          ],
+          "alternatives": [
+            "Single prompt"
+          ],
+          "status": "implemented",
+          "references": [
+            {
+              "label": "graph.py",
+              "path": "backend/app/agents/graph.py"
+            },
+            {
+              "label": "routing.py",
+              "path": "backend/app/agents/routing.py"
+            }
+          ]
+        },
+        {
+          "id": "grounding",
+          "title": "Deterministic checks before Gemini grading",
+          "decision": "Validate citations, timestamps, components, timeline coverage, and messages before higher-level grading.",
+          "reason": "Exact evidence facts can be checked in code.",
+          "pros": [
+            "Inspectable failure reasons"
+          ],
+          "cons": [
+            "Formatting-sensitive checks",
+            "Grounding is not proof of causality"
+          ],
+          "alternatives": [],
+          "status": "implemented",
+          "references": [
+            {
+              "label": "nodes.py",
+              "path": "backend/app/agents/nodes.py"
+            },
+            {
+              "label": "deterministic_grounding.py",
+              "path": "backend/app/graders/deterministic_grounding.py"
+            }
+          ]
+        },
+        {
+          "id": "gemini",
+          "title": "Gemini generation and checks",
+          "decision": "Use the shared LLM factory for generation and grading; the revision node currently hardcodes its model and retries.",
+          "reason": "One model integration supports structured checks and natural-language reports.",
+          "pros": [
+            "Shared configuration for factory callers"
+          ],
+          "cons": [
+            "External service cost and latency",
+            "LLM_MODEL does not configure the revision node"
+          ],
+          "alternatives": [
+            "Another hosted model",
+            "Local model"
+          ],
+          "status": "implemented",
+          "references": [
+            {
+              "label": "llm.py",
+              "path": "backend/app/core/llm.py"
+            },
+            {
+              "label": "nodes.py",
+              "path": "backend/app/agents/nodes.py"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "cache-concurrency",
+      "title": "History, caching, and concurrency",
+      "decisions": [
+        {
+          "id": "cache",
+          "title": "Guarded exact and semantic reuse",
+          "decision": "Try exact cache first, then semantic candidates with equivalence validation, grounding, version, and fingerprint checks.",
+          "reason": "Similar wording alone does not establish equivalent questions or current evidence.",
+          "pros": [
+            "Reuse eligible saved reports"
+          ],
+          "cons": [
+            "Fingerprint and equivalence cost",
+            "Similarity threshold needs evaluation"
+          ],
+          "alternatives": [],
+          "status": "implemented",
+          "references": [
+            {
+              "label": "investigation_service.py",
+              "path": "backend/app/services/investigation_service.py"
+            },
+            {
+              "label": "semantic_cache_validator.py",
+              "path": "backend/app/services/semantic_cache_validator.py"
+            },
+            {
+              "label": "cache_config.py",
+              "path": "backend/app/core/cache_config.py"
+            }
+          ]
+        },
+        {
+          "id": "locks",
+          "title": "Separate dataset and investigation locks",
+          "decision": "Use short dataset locks for evidence operations and a session lock for identical investigations.",
+          "reason": "Coordinate cooperating writers and duplicate work without blocking ingestion throughout model calls.",
+          "pros": [
+            "Cross-process coordination"
+          ],
+          "cons": [
+            "Lock connections consume pool capacity",
+            "No single evidence snapshot throughout a graph run",
+            "Direct writers can bypass the protocol"
+          ],
+          "alternatives": [],
+          "status": "implemented",
+          "references": [
+            {
+              "label": "dataset_lock_service.py",
+              "path": "backend/app/services/dataset_lock_service.py"
+            },
+            {
+              "label": "investigation_lock_service.py",
+              "path": "backend/app/services/investigation_lock_service.py"
+            },
+            {
+              "label": "investigation_service.py",
+              "path": "backend/app/services/investigation_service.py"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "backend",
+      "title": "Backend and API",
+      "decisions": [
+        {
+          "id": "typed-api",
+          "title": "FastAPI and Pydantic contracts",
+          "decision": "Use versioned routes, validated request/response models, and an error envelope.",
+          "reason": "Explicit contracts help API clients handle reports and failures.",
+          "pros": [
+            "Generated OpenAPI",
+            "Structured validation errors"
+          ],
+          "cons": [
+            "No universal success envelope"
+          ],
+          "alternatives": [],
+          "status": "implemented",
+          "references": [
+            {
+              "label": "main.py",
+              "path": "backend/app/main.py"
+            },
+            {
+              "label": "investigation.py",
+              "path": "backend/app/schemas/investigation.py"
+            },
+            {
+              "label": "exception_handlers.py",
+              "path": "backend/app/core/exception_handlers.py"
+            }
+          ]
+        },
+        {
+          "id": "synchronous",
+          "title": "Synchronous submission and persisted history",
+          "decision": "Return the investigation in the POST response; expose saved reports through paginated history and detail routes.",
+          "reason": "A direct request/response contract keeps submission simple.",
+          "pros": [
+            "No job queue required"
+          ],
+          "cons": [
+            "Requests wait for model calls",
+            "Client timeout does not guarantee processing stopped"
+          ],
+          "alternatives": [],
+          "status": "implemented",
+          "references": [
+            {
+              "label": "investigations.py",
+              "path": "backend/app/api/v1/investigations.py"
+            },
+            {
+              "label": "investigation_history_service.py",
+              "path": "backend/app/services/investigation_history_service.py"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "frontend",
+      "title": "Frontend and packages",
+      "decisions": [
+        {
+          "id": "react",
+          "title": "Typed client-rendered UI",
+          "decision": "Use React, TypeScript, Vite, and React Router for dashboard pages.",
+          "reason": "Components and routes organize the investigation interface.",
+          "pros": [
+            "Shared UI components",
+            "Static type checks"
+          ],
+          "cons": [
+            "Client and API contracts must stay aligned"
+          ],
+          "alternatives": [],
+          "status": "implemented",
+          "references": [
+            {
+              "label": "package.json",
+              "path": "frontend/package.json"
+            },
+            {
+              "label": "App.tsx",
+              "path": "frontend/src/App.tsx"
+            }
+          ]
+        },
+        {
+          "id": "client-state",
+          "title": "TanStack Query and Axios",
+          "decision": "Manage server state with Query and centralize requests and timeouts in Axios.",
+          "reason": "Pages need consistent fetching and error handling.",
+          "pros": [
+            "Shared API client"
+          ],
+          "cons": [
+            "Long-running submissions require timeout awareness"
+          ],
+          "alternatives": [],
+          "status": "implemented",
+          "references": [
+            {
+              "label": "main.tsx",
+              "path": "frontend/src/main.tsx"
+            },
+            {
+              "label": "api.ts",
+              "path": "frontend/src/lib/api.ts"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "technology_stack": [
+    {
+      "id": "frontend",
+      "title": "Frontend",
+      "items": [
+        {
+          "name": "React / TypeScript / Vite / React Router",
+          "purpose": "Components, type checks, builds, and navigation",
+          "references": [
+            {
+              "label": "package.json",
+              "path": "frontend/package.json"
+            }
+          ]
+        },
+        {
+          "name": "TanStack Query / Axios",
+          "purpose": "Server state and HTTP requests",
+          "references": [
+            {
+              "label": "api.ts",
+              "path": "frontend/src/lib/api.ts"
+            }
+          ]
+        },
+        {
+          "name": "Tailwind / Base UI / Lucide",
+          "purpose": "Styling, component primitives, and icons",
+          "references": [
+            {
+              "label": "package.json",
+              "path": "frontend/package.json"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "backend",
+      "title": "Backend and intelligence",
+      "items": [
+        {
+          "name": "FastAPI / Pydantic",
+          "purpose": "HTTP contracts and validation",
+          "references": [
+            {
+              "label": "main.py",
+              "path": "backend/app/main.py"
+            }
+          ]
+        },
+        {
+          "name": "LangGraph / Gemini / LangChain Core",
+          "purpose": "State transitions, model integration, and prompts",
+          "references": [
+            {
+              "label": "nodes.py",
+              "path": "backend/app/agents/nodes.py"
+            }
+          ]
+        },
+        {
+          "name": "Sentence Transformers / rank-bm25",
+          "purpose": "Local embeddings and lexical ranking",
+          "references": [
+            {
+              "label": "bm25_search.py",
+              "path": "backend/app/retrieval/bm25_search.py"
+            }
+          ]
+        },
+        {
+          "name": "Tenacity / python-dotenv",
+          "purpose": "Retries and local configuration",
+          "references": [
+            {
+              "label": "retry.py",
+              "path": "backend/app/utils/retry.py"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "storage",
+      "title": "Storage and infrastructure",
+      "items": [
+        {
+          "name": "PostgreSQL 16 / pgvector / Docker Compose",
+          "purpose": "Persistent relational and vector storage",
+          "references": [
+            {
+              "label": "docker-compose.yml",
+              "path": "docker-compose.yml"
+            }
+          ]
+        },
+        {
+          "name": "SQLAlchemy / Psycopg",
+          "purpose": "Database models, transactions, and PostgreSQL driver",
+          "references": [
+            {
+              "label": "database.py",
+              "path": "backend/app/db/database.py"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "workflow": {
+    "id": "investigation",
+    "title": "Investigation workflow",
+    "description": "Simplified service and graph control flow. Cache lookup includes semantic validation; locking and fingerprint rechecks are detailed in the decision sections.",
+    "image_url": "/api/v1/architecture/workflow.svg",
+    "alt_text": "A question first checks eligible cache reuse. On a miss, evidence retrieval leads to either insufficient evidence or generation and grounding. Verification accepts, revises up to twice, or rejects. Returned graph outcomes are saved.",
+    "nodes": [
+      {
+        "id": "request",
+        "label": "Question + dataset",
+        "x": 350,
+        "y": 30
+      },
+      {
+        "id": "cache",
+        "label": "Eligible cache lookup",
+        "x": 350,
+        "y": 140
+      },
+      {
+        "id": "cached",
+        "label": "Return saved report",
+        "x": 700,
+        "y": 140
+      },
+      {
+        "id": "retrieve",
+        "label": "Retrieve evidence",
+        "x": 350,
+        "y": 250
+      },
+      {
+        "id": "insufficient",
+        "label": "Insufficient evidence",
+        "x": 0,
+        "y": 360
+      },
+      {
+        "id": "generate",
+        "label": "Generate investigation",
+        "x": 350,
+        "y": 360
+      },
+      {
+        "id": "verify",
+        "label": "Verify grounding",
+        "x": 350,
+        "y": 470
+      },
+      {
+        "id": "revise",
+        "label": "Revise report",
+        "x": 700,
+        "y": 470
+      },
+      {
+        "id": "accepted",
+        "label": "Grounded report",
+        "x": 350,
+        "y": 580
+      },
+      {
+        "id": "rejected",
+        "label": "Unverified result",
+        "x": 700,
+        "y": 580
+      },
+      {
+        "id": "save",
+        "label": "Save graph outcome",
+        "x": 350,
+        "y": 720
+      }
+    ],
+    "edges": [
+      {
+        "source": "request",
+        "target": "cache",
+        "label": ""
+      },
+      {
+        "source": "cache",
+        "target": "cached",
+        "label": "hit"
+      },
+      {
+        "source": "cache",
+        "target": "retrieve",
+        "label": "miss"
+      },
+      {
+        "source": "retrieve",
+        "target": "insufficient",
+        "label": "no relevant logs"
+      },
+      {
+        "source": "retrieve",
+        "target": "generate",
+        "label": "relevant logs"
+      },
+      {
+        "source": "generate",
+        "target": "verify",
+        "label": ""
+      },
+      {
+        "source": "verify",
+        "target": "accepted",
+        "label": "grounded"
+      },
+      {
+        "source": "verify",
+        "target": "revise",
+        "label": "revision allowed"
+      },
+      {
+        "source": "revise",
+        "target": "verify",
+        "label": "check again"
+      },
+      {
+        "source": "verify",
+        "target": "rejected",
+        "label": "limit reached"
+      },
+      {
+        "source": "insufficient",
+        "target": "save",
+        "label": ""
+      },
+      {
+        "source": "accepted",
+        "target": "save",
+        "label": ""
+      },
+      {
+        "source": "rejected",
+        "target": "save",
+        "label": ""
+      }
+    ],
+    "references": [
+      {
+        "label": "graph.py",
+        "path": "backend/app/agents/graph.py"
+      },
+      {
+        "label": "routing.py",
+        "path": "backend/app/agents/routing.py"
+      },
+      {
+        "label": "investigation_service.py",
+        "path": "backend/app/services/investigation_service.py"
+      }
+    ]
+  },
+  "references": [
+    {
+      "label": "README.md",
+      "path": "README.md"
+    },
+    {
+      "label": "TECHNICAL_DECISIONS.md",
+      "path": "TECHNICAL_DECISIONS.md"
+    }
+  ]
+}

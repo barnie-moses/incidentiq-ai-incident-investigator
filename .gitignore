@@ -1,0 +1,90 @@
+
+# ==========================================
+# IncidentIQ - Git Ignore
+# ==========================================
+
+# Python virtual environments
+.venv/
+
+
+# Python cache and compiled files
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Python packaging
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Testing and coverage
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.mypy_cache/
+.ruff_cache/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Downloaded datasets
+data
+data/raw/
+data/processed/
+
+# Logs
+*.log
+logs/
+
+# Local database files
+*.db
+*.sqlite
+*.sqlite3
+
+# PostgreSQL local storage
+postgres_data/
+pgdata/
+
+# ChromaDB local storage
+chroma_data/
+chroma_db/
+
+# Docker overrides
+docker-compose.override.yml
+
+# Jupyter Notebook checkpoints
+.ipynb_checkpoints/
+
+# IDE settings
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# macOS files
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Temporary files
+*.tmp
+*.temp
+*.bak
+*.part
+
+# Local application output
+outputs/
+artifacts/
+.env.test
+
+# Browser acceptance artifacts
+frontend/test-results/
+frontend/playwright-report/

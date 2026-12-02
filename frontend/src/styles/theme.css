@@ -1,0 +1,52 @@
+/* Shared semantic tokens. Tailwind and shadcn components use the same values. */
+:root, .dark {
+  color-scheme: dark;
+  --background: #0C111B;
+  --foreground: #F3F6FC;
+  --sidebar: #121B2B;
+  --sidebar-foreground: var(--foreground);
+  --card: #172235;
+  --card-foreground: var(--foreground);
+  --popover: var(--card);
+  --popover-foreground: var(--foreground);
+  --primary: #3567E8;
+  --primary-foreground: #ffffff;
+  --secondary: #21314B;
+  --secondary-foreground: var(--foreground);
+  --muted: var(--sidebar);
+  --muted-foreground: #A0AEC4;
+  --accent: var(--secondary);
+  --accent-foreground: var(--foreground);
+  --success: #22A879;
+  --warning: #E5A547;
+  --link: #91B4FF;
+  --destructive: #F87171;
+  --border: #30415B;
+  --input: var(--border);
+  --ring: var(--link);
+  --radius: 0.625rem;
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--secondary);
+  --sidebar-accent-foreground: var(--link);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--ring);
+}
+
+@theme {
+  --shadow-panel: 0 4px 16px rgb(0 0 0 / 12%);
+}
+
+@utility focus-ring {
+  &:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 3px;
+  }
+}
+
+@utility page-title {
+  font-size: clamp(1.75rem, 3vw, 2.25rem);
+  line-height: 1.2;
+  font-weight: 650;
+  letter-spacing: -0.025em;
+}
